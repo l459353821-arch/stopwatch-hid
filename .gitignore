@@ -22,9 +22,10 @@ sdkconfig.old
 sdkconfig.*.old
 sdkconfig.defaults
 
-# Local flash scripts (Mac-specific, hardcoded paths)
+# Local flash scripts & backups
 flash.command
 flash-fixed.sh
+src/main.cpp.orig
 
 # Dummy build helpers
 .dummy/

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>StopWatchHID Asset Baker</title>
+</head>
+<body>
+  <div id="status">BAKING...</div>
+  <script type="module">
+    import { SKINS, cloneSkin } from './skins.js';
+    import { LOGICAL_SIZE, renderWatchface, renderSettingsBase, renderSettingsSkinCard } from './renderer.js';
+
+    const statusEl = document.getElementById('status');
+
+    function renderFrame(skin, highlightSector) {
+      const canvas = document.createElement('canvas');
+      canvas.width = LOGICAL_SIZE;
+      canvas.height = LOGICAL_SIZE;
+      const ctx = canvas.getContext('2d');
+
+      const cfg = cloneSkin(skin);
+      // Suppress live dynamic HUD widgets on baked frames; keep grabber & center hub circle
+      cfg.status.showBleTop = false;
+      cfg.status.showBattery = false;
+      cfg.status.showBalance = false;
+      cfg.status.showBtnHints = false;
+      cfg.status.showClippedBleOriginal = false;
+      if (cfg.style !== 'original') {
+        cfg.center.mode = 'none';
+        cfg.center.showBleDot = false;
+      }
+
+      renderWatchface(
+        ctx,
+        cfg,
+        {
+          powerState: 'on',
+          bleState: 'connected',
+          batteryLevel: 84,
+          charging: false,
+          balance: '12.34',
+          balanceMax: 20,
+          wavePhase: 0,
+          brightness: 255,
+          showSafeGuide: false,
+          highlightSector,
+          hoverSector: -1,
+          blueLongPress: false,
+          deleteRepeatCount: 0,
+          lastActionGlyph: '',
+          btnAHeld: false,
+          btnBFeedback: '',
+          themePickerOpen: false,
+        },
+        { isThumbnail: false }
+      );
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+      ctx.globalCompositeOperation = 'source-over';
+      return canvas.toDataURL('image/jpeg', 0.92);
+    }
+
+    function renderSettingsBg() {
+      const canvas = document.createElement('canvas');
+      canvas.width = LOGICAL_SIZE;
+      canvas.height = LOGICAL_SIZE;
+      const ctx = canvas.getContext('2d');
+      renderSettingsBase(ctx);
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+      ctx.globalCompositeOperation = 'source-over';
+      return canvas.toDataURL('image/jpeg', 0.92);
+    }
+
+    function renderThumb(skin, idx) {
+      const w = 230;
+      const h = 236;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      renderSettingsSkinCard(ctx, idx, {
+        powerState: 'on',
+        bleState: 'connected',
+        batteryLevel: 84,
+        charging: false,
+        balance: '12.34',
+        balanceMax: 20,
+        wavePhase: 0,
+        brightness: 255,
+        highlightSector: -1,
+        hoverSector: -1,
+      });
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+      return canvas.toDataURL('image/jpeg', 0.92);
+    }
+
+    async function runBake() {
+      try {
+        const settingsBg = renderSettingsBg();
+        const skins = [];
+        for (let i = 0; i < SKINS.length; i++) {
+          const skin = SKINS[i];
+          skins.push({
+            id: skin.id,
+            name: skin.name,
+            idle: renderFrame(skin, -1),
+            press0: renderFrame(skin, 0),
+            press1: renderFrame(skin, 1),
+            press2: renderFrame(skin, 2),
+            thumb: renderThumb(skin, i),
+          });
+        }
+
+        const res = await fetch('/api/bake-assets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ settingsBg, skins }),
+        });
+        const data = await res.json();
+        statusEl.textContent = 'BAKE_RESULT:' + JSON.stringify(data);
+      } catch (err) {
+        statusEl.textContent = 'BAKE_ERROR:' + (err?.message || String(err));
+      }
+    }
+
+    runBake();
+  </script>
+</body>
+</html>

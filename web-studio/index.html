@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StopWatchHID 表盘工作室 · M5Stack StopWatch</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <h1>StopWatchHID 表盘工作室</h1>
+        <p>M5Stack StopWatch · 466×466 圆形 AMOLED · BLE HID 键盘与表盘定制</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnCompareOrig" class="btn btn-ghost" title="切换/按住对比原版界面">
+        <span>👁️ 对比原版</span>
+      </button>
+      <button id="btnResetSkin" class="btn btn-ghost">重置当前皮肤</button>
+      <button id="btnImportJson" class="btn btn-ghost">导入 JSON</button>
+      <button id="btnExportJson" class="btn btn-ghost">导出 JSON</button>
+      <button id="btnJumpCode" class="btn btn-primary">生成 / 写入固件 C++</button>
+      <input id="fileImportInput" type="file" accept=".json,application/json" hidden />
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Column: Skins + Hardware Simulation -->
+    <aside class="panel left-panel">
+      <section class="card">
+        <div class="card-header">
+          <h2>表盘皮肤库 (10款)</h2>
+          <span class="badge" id="activeSkinBadge">编织橙底拟物</span>
+        </div>
+        <div id="skinGrid" class="skin-grid"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>硬件状态模拟</h2>
+          <span class="muted-small">实时预览</span>
+        </div>
+        <div class="form-stack">
+          <div class="field-row">
+            <label for="simBleState">BLE 蓝牙状态</label>
+            <select id="simBleState">
+              <option value="connected">已连接 (Connected)</option>
+              <option value="advertising">广播等待配对 (ADV)</option>
+              <option value="disconnected">未连接 (Off)</option>
+            </select>
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="simBattery">电池电量</label>
+              <span class="mono-val" id="simBatteryVal">84%</span>
+            </div>
+            <input id="simBattery" type="range" min="0" max="100" value="84" />
+          </div>
+
+          <div class="field-row">
+            <label for="simCharging">USB-C 充电中 (绿电+闪电)</label>
+            <label class="switch">
+              <input id="simCharging" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="field-row">
+            <label for="simBalance">DeepSeek 余额</label>
+            <div class="inline-input">
+              <input id="simBalance" type="text" value="12.34" maxlength="10" placeholder="例如 12.34" />
+              <button id="btnClearBalance" class="btn btn-mini" title="清空为 DS --">清空</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="simBalanceMax">DeepSeek 满额基准 (¥)</label>
+            <input id="simBalanceMax" type="number" min="1" max="1000" step="1" value="20" />
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="simBrightness">AMOLED 屏幕亮度</label>
+              <span class="mono-val" id="simBrightnessVal">220</span>
+            </div>
+            <input id="simBrightness" type="range" min="30" max="255" value="220" />
+          </div>
+
+          <div class="field-row">
+            <label for="simSafeGuide">显示 466×466 物理裁切安全区</label>
+            <label class="switch">
+              <input id="simSafeGuide" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Center Stage: Interactive M5Stack StopWatch + HID Monitor -->
+    <section class="center-stage">
+      <div class="stage-toolbar">
+        <div class="stage-meta">
+          <span class="power-pill on" id="powerStateBadge">亮屏运行</span>
+          <span class="pill" id="compareIndicator" hidden>正在对比：原版固件画面</span>
+          <span class="haptic-pill" id="hapticBadge">马达待机</span>
+          <button id="btnOpenThemePicker" class="btn btn-mini btn-theme-picker" type="button" title="或从表盘顶部往下滑打开设置与主题切换">🎨 设置 / 切换主题</button>
+        </div>
+        <div class="stage-shortcuts">
+          <span>快捷键：<kbd>A</kbd> Option · <kbd>B</kbd> Return · <kbd>P</kbd> 息屏/开关机 · 从表盘顶部往下滑打开设置/切换主题</span>
+        </div>
+      </div>
+
+      <div class="watch-rig" id="watchRig">
+        <!-- Physical BtnA (Yellow, GPIO2) -->
+        <button id="physBtnA" class="phys-btn phys-btn-a" title="KEY A (GPIO2)：按住=右Option，松开释放">
+          <span class="phys-cap"></span>
+          <span class="phys-label">KEY A · ⌥</span>
+        </button>
+
+        <!-- Physical BtnB (Blue, GPIO1) -->
+        <button id="physBtnB" class="phys-btn phys-btn-b" title="KEY B (GPIO1)：单击回车 / 双击Shift+回车 / 长按700ms撤销">
+          <span class="phys-cap"></span>
+          <span class="phys-label">KEY B · ↵</span>
+        </button>
+
+        <!-- Physical PWR Button (Red, Bottom-Left M5PM1) -->
+        <button id="physBtnPwr" class="phys-btn phys-btn-pwr" title="PWR 红键 (M5PM1)：短按息屏/亮屏 · 长按开关机">
+          <span class="phys-label">PWR · 息屏/开关机</span>
+          <span class="phys-cap"></span>
+        </button>
+
+        <div class="watch-bezel">
+          <div class="watch-inner-ring">
+            <canvas id="watchCanvas" width="466" height="466"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <section class="card monitor-card">
+        <div class="card-header">
+          <h2>实时 HID 按键与震动监视器</h2>
+          <div class="monitor-actions">
+            <span class="muted-small">支持直接在表盘上点击 / 长按测试</span>
+            <button id="btnClearLog" class="btn btn-mini">清空日志</button>
+          </div>
+        </div>
+        <div id="hidLog" class="hid-log"></div>
+      </section>
+    </section>
+
+    <!-- Right Column: Watchface Customizer -->
+    <aside class="panel right-panel">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="geometry">几何与布局</button>
+        <button class="tab" data-tab="sectors">三扇区</button>
+        <button class="tab" data-tab="colors">色彩与状态</button>
+        <button class="tab" data-tab="firmware">固件代码</button>
+      </div>
+
+      <!-- Tab 1: Geometry & Layout -->
+      <div class="tab-pane active" id="tab-geometry">
+        <div class="form-stack">
+          <div class="field-row">
+            <label for="layoutMode">表盘布局模式</label>
+            <select id="layoutMode">
+              <option value="themed_pie">无接缝主题饼图 (盲操推荐)</option>
+              <option value="scenic">无缝主题画布 (无接缝)</option>
+              <option value="seamless">无缝纯黑悬浮</option>
+              <option value="pie">经典三扇区饼图</option>
+            </select>
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="geoPadRadius">悬浮按键圆半径 (无缝模式)</label>
+              <span class="mono-val" id="geoPadRadiusVal">48 px</span>
+            </div>
+            <input id="geoPadRadius" type="range" min="34" max="64" value="48" />
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="pwrHoldMs">红键长按开关机时长</label>
+              <span class="mono-val" id="pwrHoldMsVal">1200 ms</span>
+            </div>
+            <input id="pwrHoldMs" type="range" min="800" max="2500" step="100" value="1200" />
+          </div>
+
+          <hr class="divider" />
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="geoOuterRadius">饼图外径 (kRadius)</label>
+              <span class="mono-val" id="geoOuterRadiusVal">233 px</span>
+            </div>
+            <input id="geoOuterRadius" type="range" min="120" max="233" value="233" />
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="geoInnerRadius">中心内圆半径 (0=实心饼图)</label>
+              <span class="mono-val" id="geoInnerRadiusVal">0 px</span>
+            </div>
+            <input id="geoInnerRadius" type="range" min="0" max="80" value="0" />
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="geoRotation">整体旋转角度</label>
+              <span class="mono-val" id="geoRotationVal">0°</span>
+            </div>
+            <input id="geoRotation" type="range" min="-180" max="180" value="0" />
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="geoGap">扇区间隙 (度)</label>
+              <span class="mono-val" id="geoGapVal">0°</span>
+            </div>
+            <input id="geoGap" type="range" min="0" max="16" value="0" />
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="geoBorder">线条/边框粗细</label>
+              <span class="mono-val" id="geoBorderVal">2 px</span>
+            </div>
+            <input id="geoBorder" type="range" min="0" max="6" value="2" />
+          </div>
+
+          <div class="field-row">
+            <label for="geoShowRing">显示外圈轮廓线</label>
+            <label class="switch">
+              <input id="geoShowRing" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="field-row">
+            <label for="geoShowTicks">显示表盘外圈刻度</label>
+            <label class="switch">
+              <input id="geoShowTicks" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <hr class="divider" />
+
+          <div class="field-row">
+            <label for="centerMode">中心区域显示模式</label>
+            <select id="centerMode">
+              <option value="text">自定义文字</option>
+              <option value="lastAction">最近触发按键 (HUD)</option>
+              <option value="clock">实时数字时钟</option>
+              <option value="none">隐藏</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="centerText">中心文字内容</label>
+            <input id="centerText" type="text" maxlength="14" value="StopWatch" />
+          </div>
+
+          <div class="field-row">
+            <label for="centerBleDot">中心显示 BLE 状态圆点</label>
+            <label class="switch">
+              <input id="centerBleDot" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="field-col">
+            <div class="label-split">
+              <label for="statusBottomY">底部状态栏 Y 坐标</label>
+              <span class="mono-val" id="statusBottomYVal">430 px</span>
+            </div>
+            <input id="statusBottomY" type="range" min="390" max="438" value="430" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Sector Editor -->
+      <div class="tab-pane" id="tab-sectors">
+        <div class="sector-tabs">
+          <button class="sector-pill active" data-sector="0">扇区 1 · 右上</button>
+          <button class="sector-pill" data-sector="1">扇区 2 · 左上</button>
+          <button class="sector-pill" data-sector="2">扇区 3 · 下方</button>
+        </div>
+
+        <div class="form-stack">
+          <div class="field-row">
+            <label for="secLabel">主标签文字</label>
+            <input id="secLabel" type="text" maxlength="10" />
+          </div>
+
+          <div class="field-row">
+            <label for="secSublabel">副标签提示</label>
+            <input id="secSublabel" type="text" maxlength="10" />
+          </div>
+
+          <div class="field-row">
+            <label for="secIcon">扇区图标</label>
+            <select id="secIcon">
+              <option value="copy">复制 (Copy)</option>
+              <option value="delete">退格删除 (Delete)</option>
+              <option value="paste">粘贴 (Paste)</option>
+              <option value="undo">撤销 (Undo)</option>
+              <option value="cut">剪切 (Cut)</option>
+              <option value="check">确认 (Check)</option>
+              <option value="none">无图标</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="secLabelMode">内容显示模式</label>
+            <select id="secLabelMode">
+              <option value="icon+text">图标 + 文字</option>
+              <option value="icon">仅图标</option>
+              <option value="text">仅文字</option>
+              <option value="none">纯色无文字 (原版)</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="secColor">扇区填充色</label>
+            <div class="color-combo">
+              <input id="secColor" type="color" />
+              <div class="swatch-row" id="secSwatches"></div>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="secAccentColor">高亮 / 描边色</label>
+            <input id="secAccentColor" type="color" />
+          </div>
+
+          <div class="field-row">
+            <label for="secTextColor">图标与文字色</label>
+            <input id="secTextColor" type="color" />
+          </div>
+
+          <hr class="divider" />
+
+          <div class="field-row">
+            <label for="secAction">绑定 HID 按键动作</label>
+            <select id="secAction"></select>
+          </div>
+
+          <div class="field-row">
+            <label for="secRepeat">长按 &gt;200ms 连续触发 (100ms)</label>
+            <label class="switch">
+              <input id="secRepeat" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Colors & Status -->
+      <div class="tab-pane" id="tab-colors">
+        <div class="form-stack">
+          <div class="field-row">
+            <label for="colBg">表盘背景色 (AMOLED 黑)</label>
+            <input id="colBg" type="color" />
+          </div>
+          <div class="field-row">
+            <label for="colRing">外圈 / 刻度主色调</label>
+            <input id="colRing" type="color" />
+          </div>
+          <div class="field-row">
+            <label for="colDivider">分割线颜色</label>
+            <input id="colDivider" type="color" />
+          </div>
+          <div class="field-row">
+            <label for="colFlash">触摸白闪高亮色</label>
+            <input id="colFlash" type="color" />
+          </div>
+          <div class="field-row">
+            <label for="colCenterBg">中心圆底色</label>
+            <input id="colCenterBg" type="color" />
+          </div>
+          <div class="field-row">
+            <label for="colCenterText">中心文字色</label>
+            <input id="colCenterText" type="color" />
+          </div>
+          <div class="field-row">
+            <label for="colDs">DeepSeek 余额颜色</label>
+            <input id="colDs" type="color" />
+          </div>
+
+          <hr class="divider" />
+
+          <div class="field-row">
+            <label for="stBleTop">顶部安全区显示 BLE 胶囊</label>
+            <label class="switch">
+              <input id="stBleTop" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="field-row">
+            <label for="stBleClipped">保留原版 (2,2) BLE KB OK</label>
+            <label class="switch">
+              <input id="stBleClipped" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="field-row">
+            <label for="stBattery">显示底部电池电量</label>
+            <label class="switch">
+              <input id="stBattery" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="field-row">
+            <label for="stBalance">显示 DeepSeek 余额</label>
+            <label class="switch">
+              <input id="stBalance" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="field-row">
+            <label for="stBalanceStyle">余额显示样式</label>
+            <select id="stBalanceStyle">
+              <option value="wave">波浪流体进度条</option>
+              <option value="classic">经典纯文字</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="stBtnHints">物理按键按下时屏幕提示</label>
+            <label class="switch">
+              <input id="stBtnHints" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 4: Generated Firmware C++ -->
+      <div class="tab-pane" id="tab-firmware">
+        <div class="firmware-bar">
+          <span class="backup-status" id="backupStatus">检查本地固件状态中...</span>
+        </div>
+        <div class="firmware-actions">
+          <button id="btnCopyCpp" class="btn btn-ghost">复制代码</button>
+          <button id="btnDownloadCpp" class="btn btn-ghost">下载 main.cpp</button>
+          <button id="btnWriteFirmware" class="btn btn-primary">写入本地 src/main.cpp</button>
+          <button id="btnRestoreFirmware" class="btn btn-danger" disabled>恢复原版</button>
+        </div>
+        <textarea id="cppPreview" class="cpp-preview" readonly spellcheck="false"></textarea>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

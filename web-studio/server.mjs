@@ -1,0 +1,272 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const FIRMWARE_PATH = path.join(REPO_ROOT, 'src', 'main.cpp');
+const BACKUP_PATH = path.join(REPO_ROOT, 'src', 'main.cpp.orig');
+const ASSETS_HEADER_PATH = path.join(REPO_ROOT, 'src', 'skin_assets.h');
+
+const PORT = Number(process.env.PORT || 8765);
+const HOST = '127.0.0.1';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > 25 * 1024 * 1024) {
+      throw new Error('Request payload too large');
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function decodeDataUrlJpg(dataUrl) {
+  const idx = String(dataUrl || '').indexOf('base64,');
+  if (idx < 0) throw new Error('Invalid data URL');
+  return Buffer.from(dataUrl.slice(idx + 7), 'base64');
+}
+
+function formatCArray(name, buf) {
+  const lines = [];
+  lines.push(`static const uint8_t ${name}[] PROGMEM = {`);
+  for (let i = 0; i < buf.length; i += 16) {
+    const slice = buf.subarray(i, Math.min(i + 16, buf.length));
+    const hex = Array.from(slice, (b) => '0x' + b.toString(16).padStart(2, '0')).join(',');
+    lines.push('  ' + hex + (i + 16 < buf.length ? ',' : ''));
+  }
+  lines.push('};');
+  return lines.join('\n');
+}
+
+async function fileExists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    const pathname = reqUrl.pathname;
+
+    if (req.method === 'GET' && pathname === '/api/firmware') {
+      const [content, hasBackup] = await Promise.all([
+        fs.readFile(FIRMWARE_PATH, 'utf8'),
+        fileExists(BACKUP_PATH),
+      ]);
+      sendJson(res, 200, {
+        ok: true,
+        hasBackup,
+        path: FIRMWARE_PATH,
+        content,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/save-firmware') {
+      const raw = await readBody(req);
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'Invalid JSON body' });
+        return;
+      }
+      const code = typeof payload?.code === 'string' ? payload.code : '';
+      if (!code.trim() || !code.includes('void setup()') || !code.includes('void loop()')) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Invalid firmware code: must contain void setup() and void loop()',
+        });
+        return;
+      }
+
+      let backupCreated = false;
+      if (!(await fileExists(BACKUP_PATH))) {
+        await fs.copyFile(FIRMWARE_PATH, BACKUP_PATH);
+        backupCreated = true;
+      }
+      await fs.writeFile(FIRMWARE_PATH, code, 'utf8');
+      sendJson(res, 200, {
+        ok: true,
+        bytes: Buffer.byteLength(code, 'utf8'),
+        backupCreated,
+        hasBackup: true,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/restore-firmware') {
+      if (!(await fileExists(BACKUP_PATH))) {
+        sendJson(res, 404, { ok: false, error: 'No backup file (src/main.cpp.orig) found' });
+        return;
+      }
+      await fs.copyFile(BACKUP_PATH, FIRMWARE_PATH);
+      const content = await fs.readFile(FIRMWARE_PATH, 'utf8');
+      sendJson(res, 200, {
+        ok: true,
+        hasBackup: true,
+        content,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bake-assets') {
+      const raw = await readBody(req);
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'Invalid JSON body' });
+        return;
+      }
+      const skins = Array.isArray(payload?.skins) ? payload.skins : [];
+      if (!skins.length) {
+        sendJson(res, 400, { ok: false, error: 'No skins provided' });
+        return;
+      }
+
+      const chunks = [
+        '#pragma once',
+        '#include <Arduino.h>',
+        '#include <stddef.h>',
+        '#include <stdint.h>',
+        '',
+        '// Auto-generated by StopWatchHID Web Studio Asset Baker',
+        '',
+      ];
+      const entries = [];
+      const perSkin = [];
+      let totalBytes = 0;
+
+      if (payload?.settingsBg) {
+        const settingsBgBuf = decodeDataUrlJpg(payload.settingsBg);
+        chunks.push(formatCArray('kSettingsBg', settingsBgBuf));
+        chunks.push('static constexpr size_t kSettingsBgLen = sizeof(kSettingsBg);');
+        chunks.push('');
+        totalBytes += settingsBgBuf.length;
+      }
+
+      for (const sk of skins) {
+        const safeId = String(sk.id || 'skin').replace(/[^a-zA-Z0-9_]/g, '_');
+        const idleBuf = decodeDataUrlJpg(sk.idle);
+        const p0Buf = decodeDataUrlJpg(sk.press0);
+        const p1Buf = decodeDataUrlJpg(sk.press1);
+        const p2Buf = decodeDataUrlJpg(sk.press2);
+        const thumbBuf = decodeDataUrlJpg(sk.thumb);
+
+        chunks.push(formatCArray(`kSkin_${safeId}_idle`, idleBuf));
+        chunks.push(formatCArray(`kSkin_${safeId}_p0`, p0Buf));
+        chunks.push(formatCArray(`kSkin_${safeId}_p1`, p1Buf));
+        chunks.push(formatCArray(`kSkin_${safeId}_p2`, p2Buf));
+        chunks.push(formatCArray(`kSkin_${safeId}_thumb`, thumbBuf));
+        chunks.push('');
+
+        const skinBytes = idleBuf.length + p0Buf.length + p1Buf.length + p2Buf.length + thumbBuf.length;
+        totalBytes += skinBytes;
+        perSkin.push({ id: safeId, bytes: skinBytes });
+
+        entries.push(
+          `  { "${safeId}", kSkin_${safeId}_idle, sizeof(kSkin_${safeId}_idle), kSkin_${safeId}_p0, sizeof(kSkin_${safeId}_p0), kSkin_${safeId}_p1, sizeof(kSkin_${safeId}_p1), kSkin_${safeId}_p2, sizeof(kSkin_${safeId}_p2), kSkin_${safeId}_thumb, sizeof(kSkin_${safeId}_thumb) }`
+        );
+      }
+
+      chunks.push('struct SkinAsset {');
+      chunks.push('  const char* id;');
+      chunks.push('  const uint8_t* idle;  size_t idleLen;');
+      chunks.push('  const uint8_t* p0;    size_t p0Len;');
+      chunks.push('  const uint8_t* p1;    size_t p1Len;');
+      chunks.push('  const uint8_t* p2;    size_t p2Len;');
+      chunks.push('  const uint8_t* thumb; size_t thumbLen;');
+      chunks.push('};');
+      chunks.push('');
+      chunks.push(`static const SkinAsset kSkinAssets[${entries.length}] = {`);
+      chunks.push(entries.join(',\n'));
+      chunks.push('};');
+      chunks.push(`static constexpr int kSkinAssetCount = ${entries.length};`);
+      chunks.push('');
+
+      await fs.writeFile(ASSETS_HEADER_PATH, chunks.join('\n'), 'utf8');
+      sendJson(res, 200, { ok: true, path: ASSETS_HEADER_PATH, totalBytes, perSkin });
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+      return;
+    }
+
+    let relativePath = decodeURIComponent(pathname === '/' ? '/index.html' : pathname);
+    relativePath = relativePath.replace(/^\/+/, '');
+    const resolvedPath = path.resolve(__dirname, relativePath);
+
+    if (resolvedPath !== __dirname && !resolvedPath.startsWith(__dirname + path.sep)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+
+    let stat;
+    try {
+      stat = await fs.stat(resolvedPath);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+
+    if (!stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+
+    const ext = path.extname(resolvedPath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const data = await fs.readFile(resolvedPath);
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+    } else {
+      res.end(data);
+    }
+  } catch (err) {
+    sendJson(res, 500, { ok: false, error: err?.message || 'Internal Server Error' });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[StopWatchHID Web Studio] listening on http://${HOST}:${PORT}`);
+});
